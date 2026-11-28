@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import { readMetadata } from './tags.js';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 
 /* ================= helpers ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -873,7 +873,90 @@ async function loadTrack(id, autoplay, startTime = 0) {
   saveState();
 }
 
+/* ---------- volume booster (Web Audio gain + limiter, up to 200%) ---------- */
+const BOOST = { value: clamp(+(localStorage.getItem('nava.boost') || 100) || 100, 100, 200), ctx: null, src: null, gain: null, comp: null };
+function setupAudioSession() {
+  // lets Web Audio keep playing with the screen locked / silent switch on (Safari 16.4+)
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* unsupported */ }
+}
+function ensureBoostGraph() {
+  if (BOOST.ctx) return true;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return false;
+  try {
+    setupAudioSession();
+    const ctx = new AC({ latencyHint: 'playback' });
+    const src = ctx.createMediaElementSource(audio);
+    const gain = ctx.createGain();
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -2;
+    comp.knee.value = 0;
+    comp.ratio.value = 20;
+    comp.attack.value = 0.002;
+    comp.release.value = 0.2;
+    src.connect(gain);
+    Object.assign(BOOST, { ctx, src, gain, comp });
+    ctx.addEventListener('statechange', () => { if (ctx.state !== 'running' && isRealSrc() && !audio.paused) resumeBoost(); });
+    routeBoost();
+    return true;
+  } catch (e) {
+    console.warn('boost unavailable', e);
+    return false;
+  }
+}
+function routeBoost() {
+  const { ctx, gain, comp } = BOOST;
+  if (!ctx) return;
+  gain.disconnect();
+  comp.disconnect();
+  if (BOOST.value > 100) { gain.connect(comp); comp.connect(ctx.destination); }
+  else gain.connect(ctx.destination);
+  gain.gain.setTargetAtTime(BOOST.value / 100, ctx.currentTime, 0.04);
+}
+function resumeBoost() {
+  if (BOOST.ctx && BOOST.ctx.state !== 'running') BOOST.ctx.resume().catch(() => {});
+}
+function setBoost(v) {
+  BOOST.value = clamp(Math.round(v / 5) * 5, 100, 200);
+  localStorage.setItem('nava.boost', String(BOOST.value));
+  if (BOOST.value > 100 && !ensureBoostGraph()) {
+    BOOST.value = 100;
+    toast('مرورگر این دستگاه از تقویت صدا پشتیبانی نمی‌کنه');
+  }
+  routeBoost();
+  resumeBoost();
+  updateBoostUI();
+}
+function updateBoostUI() {
+  const b = np.querySelector('.boost-btn');
+  b.classList.toggle('on', BOOST.value > 100);
+  b.querySelector('.boost-lbl').textContent = BOOST.value > 100 ? `${fa(BOOST.value)}٪` : '';
+}
+function boostSheet() {
+  const presets = [100, 125, 150, 175, 200];
+  const { el } = sheet(`<div class="sh-title">تقویت صدا</div>
+    <div class="boost">
+      <div class="boost-val">${fa(BOOST.value)}٪</div>
+      <input type="range" min="100" max="200" step="5" value="${BOOST.value}" dir="ltr" aria-label="میزان صدا">
+      <div class="boost-presets" dir="ltr">${presets.map((p) => `<button class="chip" data-o="p" data-v="${p}">${fa(p)}٪</button>`).join('')}</div>
+      <p class="boost-note">بالای ۱۰۰٪ یه محدودکننده جلوی خش‌دار شدن صدا رو می‌گیره. با هدفون زیاد بالا نبرش تا به گوشت آسیب نرسه.</p>
+    </div>`, (o, b) => { if (o === 'p') { setBoost(+b.dataset.v); sync(); } });
+  const range = el.querySelector('input');
+  const val = el.querySelector('.boost-val');
+  const sync = () => {
+    range.value = BOOST.value;
+    range.style.setProperty('--p', `${BOOST.value - 100}%`);
+    val.textContent = `${fa(BOOST.value)}٪`;
+    val.classList.toggle('hot', BOOST.value > 100);
+    el.querySelectorAll('.boost-presets .chip').forEach((c) => c.classList.toggle('on', +c.dataset.v === BOOST.value));
+  };
+  range.addEventListener('input', () => { setBoost(+range.value); sync(); });
+  sync();
+}
+
 function playAudio() {
+  if (BOOST.value > 100) ensureBoostGraph();
+  resumeBoost();
   const pr = audio.play();
   if (pr && pr.catch) pr.catch((e) => { console.warn('play blocked', e); updatePlayState(); });
 }
@@ -997,7 +1080,7 @@ audio.addEventListener('timeupdate', () => {
   if (now - saveT > 4000) { saveT = now; saveState(); }
   if (!loopOn) updateProgress();
 });
-audio.addEventListener('play', () => { if (isRealSrc()) { updatePlayState(); startLoop(); } });
+audio.addEventListener('play', () => { if (isRealSrc()) { resumeBoost(); updatePlayState(); startLoop(); } });
 audio.addEventListener('playing', () => { errStreak = 0; });
 audio.addEventListener('pause', () => { if (isRealSrc()) { updatePlayState(); stopLoop(); saveState(); } });
 audio.addEventListener('ended', () => { if (isRealSrc()) next(true); });
@@ -1206,6 +1289,7 @@ function initPlayerUI() {
       case 'close': closeNP(); break;
       case 'like': if (P.cur) toggleLike(P.cur, true); break;
       case 'queue': queuePanel(); break;
+      case 'boost': boostSheet(); break;
       case 'more': if (P.cur) trackMenu(P.cur, P.source, true); break;
     }
   };
@@ -1527,12 +1611,14 @@ async function settingsSheet() {
     </div>
     <div class="sh-body">
       <button class="opt" data-o="import">${icon('upload')}<span class="grow">افزودن آهنگ از فایل‌ها</span></button>
+      <button class="opt" data-o="boost">${icon('vol')}<span class="grow">تقویت صدا</span><span style="color:var(--sub);font-size:14px">${fa(BOOST.value)}٪</span></button>
       ${standalone ? '' : `<button class="opt" data-o="howto">${icon('plus-c')}<span class="grow">نصب روی صفحه اصلی</span></button>`}
       <button class="opt danger" data-o="wipe">${icon('trash')}<span class="grow">پاک کردن همه داده‌ها</span></button>
       <div class="ver">نوا • نسخه ${fa(VERSION)} • کاملاً آفلاین</div>
     </div>`, async (o, b, close) => {
     if (o === 'import') { importFlow(); close(); return; }
     close();
+    if (o === 'boost') setTimeout(boostSheet, 200);
     if (o === 'howto') dialog({ title: 'نصب روی آیفون', text: 'در سافاری دکمه اشتراک‌گذاری (مربع با فلش رو به بالا) رو بزن، بعد «Add to Home Screen» رو انتخاب کن.', ok: 'فهمیدم', cancel: 'بستن' });
     if (o === 'wipe') {
       const ok = await confirmDlg('همه چیز پاک بشه؟', 'همه آهنگ‌ها، پلی‌لیست‌ها و لایک‌ها از این دستگاه حذف می‌شن و قابل برگشت نیست.', 'پاک کن');
@@ -1873,7 +1959,8 @@ async function boot() {
   updateNow();
 
   document.addEventListener('touchend', unlockAudio, { capture: true, passive: true });
-  document.addEventListener('visibilitychange', () => { saveState(); if (!document.hidden) updateProgress(true); });
+  document.addEventListener('visibilitychange', () => { saveState(); if (!document.hidden) { updateProgress(true); if (!audio.paused) resumeBoost(); } });
+  updateBoostUI();
   addEventListener('pagehide', saveState);
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
