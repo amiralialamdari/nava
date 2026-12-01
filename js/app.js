@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import { readMetadata } from './tags.js';
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 
 /* ================= helpers ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -296,7 +296,7 @@ function drag(el, o) {
   let sx = 0, sy = 0, st = 0, axis = null, dx = 0, dy = 0, active = false;
   el.addEventListener('touchstart', (e) => {
     active = false;
-    if (e.touches.length > 1 || (o.filter && !o.filter(e))) return;
+    if (e.touches.length > 1 || e.target.closest('input, textarea') || (o.filter && !o.filter(e))) return;
     const t = e.touches[0];
     sx = t.clientX; sy = t.clientY; st = performance.now();
     axis = null; dx = dy = 0; active = true;
@@ -404,7 +404,8 @@ function dialog({ title, text = '', fields = [], ok = 'تأیید', cancel = 'ل
     const form = wrap.querySelector('form');
     raf2(() => form.classList.add('show'));
     const first = form.querySelector('input,textarea');
-    if (first) setTimeout(() => { first.focus(); first.select && first.select(); }, 60);
+    // focus in the same tap (iOS only shows the keyboard for focus inside a user gesture)
+    if (first) { try { first.focus({ preventScroll: true }); first.select && first.select(); } catch { /* */ } }
     function finish(v) {
       form.classList.remove('show');
       bd.classList.remove('show');
@@ -691,7 +692,8 @@ VIEWS.search = (el, p) => {
   input.addEventListener('input', run);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
   x.onclick = (e) => { e.preventDefault(); input.value = ''; run(); input.focus(); };
-  el.addEventListener('scroll', () => { if (document.activeElement === input) input.blur(); }, { passive: true });
+  // hide the keyboard only when the user drags the results, not when iOS scrolls to show the keyboard
+  res.addEventListener('touchmove', () => { if (document.activeElement === input) input.blur(); }, { passive: true });
   run();
 };
 function renderSearch(res, el, q) {
@@ -800,8 +802,11 @@ let errStreak = 0;
 let unlocking = false;
 const isRealSrc = () => P.loaded && !unlocking;
 
-function unlockAudio() {
-  if (P.loaded || unlocking) return;
+let unlockedOnce = false;
+function unlockAudio(e) {
+  if (unlockedOnce || P.loaded || unlocking) return;
+  if (e && e.target && e.target.closest && e.target.closest('input, textarea, label')) return;
+  unlockedOnce = true;
   unlocking = true;
   audio.src = SILENT;
   const pr = audio.play();

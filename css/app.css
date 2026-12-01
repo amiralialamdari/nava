@@ -30,7 +30,10 @@ body {
   -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none; text-size-adjust: 100%; touch-action: manipulation;
 }
-input, textarea { -webkit-user-select: text; user-select: text; font-family: inherit; }
+input, textarea {
+  -webkit-user-select: auto; user-select: auto; -webkit-touch-callout: default;
+  touch-action: auto; font-family: inherit; font-size: 16px;
+}
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; }
 svg { width: 24px; height: 24px; flex: none; }
 [hidden] { display: none !important; }

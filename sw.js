@@ -1,5 +1,5 @@
 // Offline shell: serve from cache first, refresh the cache in the background.
-const CACHE = 'nava-v1.0.2';
+const CACHE = 'nava-v1.0.3';
 const SHELL = [
   './',
   './index.html',
